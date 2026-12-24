@@ -1,0 +1,522 @@
+# FreeCAD 1.1 macro. Units are mm. +Y is the keypad end, +Z is the front.
+# Save this macro in the destination folder and run it in FreeCAD.
+import math
+import os
+from pathlib import Path
+import FreeCAD as App
+import Part
+import MeshPart
+
+ROOT = Path(__file__).resolve().parent
+PRINT = ROOT / "print"
+PRINT.mkdir(exist_ok=True)
+SAMPLES = ROOT / "samples"
+SAMPLES.mkdir(exist_ok=True)
+PCB_W, PCB_L, PCB_T = 39.0, 43.0, 1.6
+PITCH_X, PITCH_Y = 9.9, 9.3
+FIRST_X, FIRST_Y = 3.95, 4.5   # offsets from upper left, header pointing down
+SWITCH_H = 5.0  # PCB component face to unpressed actuator tip
+KEY_GAP = 0.30                  # running clearance on each side of a key
+THREAD_ALLOWANCE = 0.10         # radial clearance relative to M3
+CELL_W, CELL_L, CELL_T = 26.5, 48.5, 17.5
+SNAP_EXTRA = 8.0
+W, L, H = 68.0, 166.0, 38.0
+GRIP = 28.0
+RAMP_START, RAMP_END = -6.0, 24.0
+GRIP_ROOF = GRIP-2.4
+WALL, RADIUS, SEAM = 2.4, 10.0, 16.5
+ROOF, FLOOR = H-2.4, 3.6
+KEY_TOP, PCB_Z = 73.5, 16.3   # board component surface
+KEY_BOTTOM = KEY_TOP - PCB_L
+KEY_X = [-PCB_W/2+FIRST_X+i*PITCH_X for i in range(4)]
+KEY_Y = [KEY_TOP-FIRST_Y-i*PITCH_Y for i in range(4)]
+KEYS = [(x,y,c) for y,row in zip(KEY_Y,("123A","456B","789C","*0#D")) for x,c in zip(KEY_X,row)]
+KEY_GUIDE = H-4.5
+KEY_SEAT = PCB_Z-PCB_T-0.12
+CLIP_X, CLIP_Y = PCB_W/2+5.0, (KEY_Y[0]+KEY_Y[3])/2
+CELL_Y, CELL_BASE = -45.25, 3.25
+CELL_ROOF = CELL_BASE+CELL_T+0.50
+CELL_SLOT_W, CELL_SLOT_L = CELL_W+1.2, CELL_L+SNAP_EXTRA+1.5
+MAIN = [(x,y) for x in (-28.2,28.2) for y in (-69.0,-11.7,69.0)]
+DOOR = [(21.2,CELL_Y)]
+HATCH_HEAD_SEAT = 3.05
+TAB_Y = [CELL_Y-16, CELL_Y+16]
+HINGE_X, HINGE_Z = -25.6, 1.85
+V=App.Vector
+O=V(0,0,0)
+FRONT_COLOR=(0.12,0.38,0.37)
+BACK_COLOR=(0.16,0.23,0.25)
+KEY_COLOR=(0.96,0.94,0.87)
+doc=App.newDocument("Remote9VGrip")
+doc.Label="Remote 9V | 28 mm grip"
+gui=bool(App.GuiUp)
+
+def box(x,y,z,w,l,h):
+    return Part.makeBox(w,l,h,V(x-w/2,y-l/2,z))
+
+def cyl(x,y,z,r,h):
+    return Part.makeCylinder(r,h,V(x,y,z))
+
+def rounded(x,y,z,w,l,r,h):
+    s=box(x,y,z,w,l,h)
+    vertical=[e for e in s.Edges if e.BoundBox.ZLength>h-.001]
+    return s.makeFillet(r,vertical)
+
+def shell_blank(z,h,face_z):
+    s=rounded(0,0,z,W,L,RADIUS,h)
+    edges=[e for e in s.Edges if abs(e.BoundBox.ZMin-face_z)<.001 and e.BoundBox.ZLength<.001]
+    if face_z==0:
+        return s.makeFillet(3.2,edges)
+    return s.makeChamfer(1.4,edges)
+
+def roof_envelope(offset):
+    # Cross section of the flat palm rest and the tangent transition into the keypad.
+    x=-W
+    lo,hi=GRIP+offset,H+offset
+    start,end=RAMP_START,RAMP_END
+    bez=Part.BezierCurve()
+    bez.setPoles([V(x,start,lo),V(x,start+(end-start)/3,lo),
+                  V(x,end-(end-start)/3,hi),V(x,end,hi)])
+    path=[V(x,-L,-2),V(x,-L,lo),V(x,start,lo)]
+    tail=[V(x,end,hi),V(x,L,hi),V(x,L,-2),path[0]]
+    edges=[Part.makeLine(a,b) for a,b in zip(path,path[1:])]
+    edges+=[bez.toShape()]+[Part.makeLine(a,b) for a,b in zip(tail,tail[1:])]
+    return Part.Face(Part.Wire(edges)).extrude(V(2*W,0,0))
+
+def joined(shapes):
+    if len(shapes)==1:
+        return shapes[0]
+    return shapes[0].multiFuse(shapes[1:]).removeSplitter()
+
+def moved(s,x=0,y=0,z=0,flip=False):
+    t=s.copy()
+    if flip:
+        t.rotate(O,V(1,0,0),180)
+    t.translate(V(x,y,z))
+    return t
+
+def feature(name,label,shape,color=None):
+    obj=doc.addObject("Part::Feature",name)
+    obj.Label=label
+    obj.Shape=shape
+    if gui and color:
+        obj.ViewObject.ShapeColor=color
+    return obj
+
+def cut_feature(name,label,positive,negative,color):
+    a=feature(name+"Stock",label+" | blank and supports",positive)
+    b=feature(name+"Tools",label+" | holes and clearances",negative)
+    obj=doc.addObject("Part::Cut",name)
+    obj.Label=label
+    obj.Base=a
+    obj.Tool=b
+    obj.Refine=True
+    obj.recompute()
+    if gui:
+        a.ViewObject.hide()
+        b.ViewObject.hide()
+        obj.ViewObject.ShapeColor=color
+    return obj
+
+def log(msg):
+    print(msg,flush=True)
+    if 'REMOTE_LOG' in os.environ:
+        with open(os.environ['REMOTE_LOG'],'a',encoding='utf-8') as stream:
+            print(msg,file=stream)
+
+def threaded_tool():
+    # A swept trapezoid joins a minor-diameter core. Rotate complete tools
+    # through 180 degrees for screws entering from above to preserve handedness.
+    r=THREAD_ALLOWANCE
+    spine=Part.makeHelix(.50,5.0,1.35+r)
+    p=[V(1.25+r,0,-.21),V(1.56+r,0,-.047),V(1.56+r,0,.047),V(1.25+r,0,.21)]
+    ridge=Part.Wire(spine.Edges).makePipeShell([Part.makePolygon(p+[p[0]])],True,True)
+    core=Part.makeCylinder(1.29+r,5.6,V(0,0,-.30))
+    entry=Part.makeCone(1.77,1.29+r,.48,V(0,0,-.02))
+    return joined([core,ridge,entry])
+
+THREAD=threaded_tool()
+def socket(x,y,z,down=False):
+    return moved(THREAD,x,y,z,down)
+
+def screw_through(x,y,start,seat,end):
+    return joined([cyl(x,y,start,3.40,seat-start),
+                   cyl(x,y,start,1.70,end-start)])
+
+def holes_for_keys(z,h,w,l,r):
+    return [rounded(x,y,z,w,l,r,h) for x,y,_ in KEYS]
+
+def shell_ring(z,h,exterior):
+    return shell_blank(z,h,exterior).cut(rounded(0,0,z-1,W-2*WALL,L-2*WALL,RADIUS-WALL,h+2))
+
+log("Building front shell and keypad cradle")
+roof_limit=roof_envelope(0)
+shell_outer=shell_blank(SEAM,H-SEAM,H).common(roof_limit)
+shell_void=rounded(0,0,SEAM-.2,W-2*WALL,L-2*WALL,RADIUS-WALL,H-SEAM+.4)
+front=[shell_outer.cut(shell_void.common(roof_envelope(-WALL))).removeSplitter()]
+front.append(rounded(sum(KEY_X)/4,sum(KEY_Y)/4,KEY_GUIDE,3*PITCH_X+11.6,3*PITCH_Y+11.1,3.0,H-KEY_GUIDE))
+front.extend(cyl(x,y,SEAM,4.30,ROOF-SEAM+.25) for x,y in MAIN)
+half=PCB_W/2
+# Cradle end ledges support bare PCB margins. Side bars locate its X edges.
+for y,side in [(KEY_TOP,1),(KEY_BOTTOM,-1)]:
+    feet=[(-11,8),(11,8)] if side==1 else [(-half+3,4),(half-3,4)]
+    for x,w in feet:
+        front.append(box(x,y+side*1.45,PCB_Z-.1,w,2.0,ROOF-PCB_Z+.35))
+        front.append(box(x,y+side*.60,PCB_Z,w,3.1,ROOF-PCB_Z+.20))
+    # The first shelf also extends past the PCB as an end stop.
+    for x,w in feet:
+        front.append(box(x,y+side*1.45,KEY_SEAT-.4,w,2.0,PCB_Z-KEY_SEAT+.55))
+for sign in (-1,1):
+    front.append(box(sign*(half+1.55),CLIP_Y,KEY_SEAT,2.2,26,ROOF-KEY_SEAT+.25))
+    front.append(cyl(sign*CLIP_X,CLIP_Y,KEY_SEAT,3.50,ROOF-KEY_SEAT+.25))
+# Battery rails leave the snap's wire exit and the rear insertion path open.
+for sign in (-1,1):
+    x=sign*(CELL_SLOT_W/2+.9)
+    front.append(box(x,CELL_Y,4.65,1.8,CELL_SLOT_L-5,ROOF-4.65+.2))
+    front.append(box(sign*(CELL_SLOT_W/2-1.0),CELL_Y,CELL_ROOF,5.6,CELL_SLOT_L-6,ROOF-CELL_ROOF+.2))
+    for end in (-1,1):
+        front.append(box(sign*9,CELL_Y+end*(CELL_SLOT_L/2+.9),4.65,7,1.8,ROOF-4.65+.2))
+# Flat tape pad for an optional regulator beside the battery.
+front.append(rounded(-23.5,-34,GRIP_ROOF-1.35,12.4,15.1,.8,1.55))
+for x in (-30.3,-16.7):
+    front.append(box(x,-34,GRIP_ROOF-2.8,1.3,11.5,3.0))
+front_stock=joined(front).common(roof_limit).removeSplitter()
+# A small clearance around key flanges lets all keys drop into position.
+insertion=holes_for_keys(PCB_Z-.15,KEY_GUIDE-PCB_Z+.15,9.45,8.95,2.0)
+face_holes=holes_for_keys(KEY_GUIDE-.04,H-KEY_GUIDE+.2,7.6+2*KEY_GAP,7.1+2*KEY_GAP,1.35+KEY_GAP)
+usb_tool=box(-33,2,10.7,8,15.0,8.5)
+front_cutters=insertion+face_holes+[usb_tool]
+# Clearance across both cell rails for a replaceable 8 mm pull ribbon.
+front_cutters.append(box(0,CELL_Y,4.0,CELL_SLOT_W+4.6,10.0,CELL_ROOF+1.0-4.0))
+front_cutters += [socket(x,y,SEAM) for x,y in MAIN]
+front_cutters += [socket(sign*CLIP_X,CLIP_Y,KEY_SEAT) for sign in (-1,1)]
+# Fuse the overlapping key paths before the main boolean.
+front_obj=cut_feature("Face","01  Front shell",front_stock,joined(front_cutters),FRONT_COLOR)
+
+log("Building rear shell, board mounts and battery hatch")
+rear=[shell_ring(0,SEAM,0),shell_blank(0,FLOOR,0)]
+rear.extend(cyl(x,y,0,4.45,SEAM) for x,y in MAIN)
+rear.extend(cyl(x,y,0,5.70,10.55) for x,y in DOOR)
+for y in TAB_Y:
+    rear.append(box(-26.0,y,FLOOR-.2,7.0,12.2,2.2))
+for side in (-1,1):
+    for y in (-33,45):
+        rear.append(box(side*31.6,y,SEAM-1.5,3.2,12,1.5))
+        rear.append(box(side*30.60,y,SEAM-.15,1.30,12,1.90))
+NANO_X,NANO_Y=-31.0+43.18/2,2.0
+RF_X,RF_Y=5.6,43.5
+NANO_FOOT,RF_FOOT=12.0,5.8
+NANO_TOP,RF_TOP=NANO_FOOT+1.60,RF_FOOT+1.60
+# Each entry is (screw X, screw Y, direction from screw to PCB along X/Y).
+nano_clips=[(-22.5,NANO_Y+8.89+3.85,0,-1),(6.6,NANO_Y-8.89-3.85,0,1)]
+rf_clips=[(RF_X-13.85,RF_Y+5.8,1,0),(RF_X+13.85,RF_Y-5.8,-1,0)]
+for cx,cy,dx,dy in nano_clips+rf_clips:
+    top=NANO_TOP if dy else RF_TOP
+    rear.append(cyl(cx,cy,FLOOR-.16,3.25,top+.10-FLOOR+.16))
+# Seat the PCB inboard of both header rows, leaving room for bottom insulation.
+for side in (-1,1):
+    for x in (-26.7,8.5):
+        rear.append(box(x,NANO_Y+side*4.35,FLOOR-.12,3.6,2.2,NANO_FOOT-FLOOR+.12))
+    for x in (-22.5,6.5):
+        rear.append(box(x,NANO_Y+side*9.87,FLOOR-.12,5.2,1.10,NANO_TOP-FLOOR+.12))
+    rear.append(box(12.94,NANO_Y+side*4.2,FLOOR-.12,1.10,3,NANO_TOP-FLOOR+.12))
+    rear.append(box(-31.72,NANO_Y+side*7.4,FLOOR-.12,.95,2.2,NANO_TOP-FLOOR+.12))
+    for y in (RF_Y-5.8,RF_Y+5.8):
+        rear.append(box(RF_X+side*9.8,y,FLOOR-.12,2.15,3.4,RF_FOOT-FLOOR+.12))
+        rear.append(box(RF_X+side*10.93,y,FLOOR-.12,1.20,3.4,RF_TOP-FLOOR+.12))
+    for x in (RF_X-3.6,RF_X+6):
+        rear.append(box(x,RF_Y+side*10.85,FLOOR-.12,2.5,1.0,RF_TOP-FLOOR+.12))
+rear_neg=[rounded(0,CELL_Y,-.2,34.5,61.5,3.2,FLOOR+.6),
+          rounded(-.12,CELL_Y,-.2,52.15,66.8,5.25,2.65),usb_tool]
+for y in TAB_Y:
+    # Continue the slot to the main opening so the raised tab root can slide out.
+    rear_neg.append(box(-22.65,y,1.30,12.45,10.0,2.72))
+rear_neg.extend(screw_through(x,y,-.1,SEAM-2.2,SEAM+.2) for x,y in MAIN)
+for x,y in DOOR:
+    rear_neg.append(joined([cyl(x,y,-.1,4.66,4.90),socket(x,y,4.80)]))
+for x,y,dx,dy in nano_clips+rf_clips:
+    rear_neg.append(socket(x,y,(NANO_TOP if dy else RF_TOP)+.10,True))
+rear_obj=cut_feature("Rear","02  Rear chassis",joined(rear),joined(rear_neg),BACK_COLOR)
+
+door_stock=[rounded(0,CELL_Y,.05,51.2,66.0,5,2.4)]
+for y in TAB_Y:
+    door_stock.append(box(-25.25,y,1.70,5.45,9.1,1.65))
+for x,y in DOOR:
+    door_stock.append(cyl(x,y,2.40,4.28,2.30))
+for sign in (-1,1):
+    door_stock.append(box(sign*8,CELL_Y,2.35,4.8,CELL_SLOT_L-10,.90))
+door_cuts=[screw_through(x,y,-.1,HATCH_HEAD_SEAT,5) for x,y in DOOR]
+door_cuts.append(box(0,CELL_Y,2.45,26.4,10,2.0))
+door_obj=cut_feature("Hatch","03  Tabbed battery hatch",joined(door_stock),joined(door_cuts),BACK_COLOR)
+
+def clamp_shape(x,y,dx,dy,z,reach=5.25):
+    ring=cyl(x,y,z,3.45,2.45)
+    tongue=box(x+dx*reach/2,y+dy*reach/2,z,reach if dx else 3.2,reach if dy else 3.2,2.45)
+    return joined([ring,tongue]).cut(cyl(x,y,z-.2,1.7,3)).removeSplitter()
+
+def nano_clamp(x,y,dy,z):
+    # Route the arm outside the long header, then land on the short PCB end.
+    tip_x=-29.96 if dy<0 else 11.05
+    arm=box((x+tip_x)/2,y,z,abs(x-tip_x)+1.50,3.0,2.45)
+    finger=box(tip_x,y+dy*3.0,z,1.50,6.0,2.45)
+    return joined([cyl(x,y,z,3.45,2.45),arm,finger]).cut(cyl(x,y,z-.2,1.7,3)).removeSplitter()
+
+parts=[(front_obj,"front",True),(rear_obj,"rear",False),(door_obj,"battery_door",False)]
+for sign,hand in [(-1,"Left"),(1,"Right")]:
+    cx=sign*CLIP_X
+    bar=[cyl(cx,CLIP_Y,KEY_SEAT-2.45,3.45,2.45),
+         box(sign*(half+2.7),CLIP_Y,KEY_SEAT-2.45,3.65,24.0,2.45)]
+    for y in (CLIP_Y-10,CLIP_Y+10):
+        bar.append(box(sign*(half+.65),y,KEY_SEAT-2.45,4.9,3.5,2.45))
+    sh=joined(bar).cut(cyl(cx,CLIP_Y,KEY_SEAT-2.65,1.7,3)).removeSplitter()
+    obj=feature("KeyBar"+hand,"04  Keypad retainer "+hand,sh,KEY_COLOR)
+    parts.append((obj,"keypad_retainer_"+hand.lower(),False))
+for board,clips,top in [("Nano",nano_clips,NANO_TOP),("RF",rf_clips,RF_TOP)]:
+    for i,(x,y,dx,dy) in enumerate(clips,1):
+        sh=nano_clamp(x,y,dy,top+.10) if board=="Nano" else clamp_shape(x,y,dx,dy,top+.10)
+        obj=feature(board+"Clip"+str(i),board+" edge clamp "+str(i),sh,KEY_COLOR)
+        parts.append((obj,board.lower()+"_clip_"+str(i),False))
+
+# The legends are engraved into the physical STLs. All profiles have a
+# flat print face. Stems point toward the tact switches when assembled.
+font=str(Path(os.environ.get("WINDIR","C:/Windows"))/"Fonts/arialbd.ttf")
+if not Path(font).is_file():
+    raise RuntimeError("Set font to a bold TrueType file before rebuilding.")
+def legend(c,x,y,z,depth=.62):
+    char=Part.makeWireString(c,font,3.8)[0]
+    face=Part.makeFace(char,"Part::FaceMakerBullseye")
+    b=face.BoundBox
+    face.translate(V(x-(b.XMin+b.XMax)/2,y-(b.YMin+b.YMax)/2,z))
+    return face.extrude(V(0,0,depth))
+
+log("Building sixteen captive keycaps")
+legends=dict(zip("123A456B789C*0#D",("Up","Up","Up","B","Down","Down","Down","P","1","2","3","S","AllUp","Stop","Blank","M")))
+def chevron(x,y,z,up,height):
+    outline=[(-2,-.65),(0,1.30),(2,-.65),(1.48,-1.20),(0,.26),(-1.48,-1.20)]
+    pts=[V(x+a,y+(b if up else -b)*height,z) for a,b in outline]
+    return Part.Face(Part.makePolygon(pts+pts[:1])).extrude(V(0,0,.65))
+
+keys=[]
+for x,y,c in KEYS:
+    tip=PCB_Z+SWITCH_H+.20
+    cap=rounded(x,y,KEY_GUIDE,7.6,7.1,1.35,H+1.1-KEY_GUIDE)
+    flange=rounded(x,y,KEY_GUIDE-1.20,9.00,8.50,1.95,1.20)
+    pin=cyl(x,y,tip,1.72,KEY_GUIDE-1.15-tip)
+    sh=joined([pin,flange,cap])
+    mark=legends[c]
+    if mark=="Stop":
+        top=H+1.1
+        square=rounded(x,y,top-.05,3.4,3.4,.30,.65)
+        sh=sh.fuse(square).removeSplitter()
+    elif mark in ("Up","Down"):
+        sh=sh.cut(chevron(x,y,H+.64,mark=="Up",1.)).removeSplitter()
+    elif mark=="AllUp":
+        for offset in (-1.,1.):
+            sh=sh.cut(chevron(x,y+offset,H+.64,True,.68)).removeSplitter()
+    elif mark!="Blank":
+        sh=sh.cut(legend(mark,x,y,H+.64)).removeSplitter()
+    label={"*":"Star","#":"Hash"}.get(c,c)
+    obj=feature("Key"+label,"Key "+mark+" ("+c+")",sh,KEY_COLOR)
+    if gui and mark=="Stop":
+        red=(.80,.055,.075)
+        obj.ViewObject.ShapeColor=red
+        obj.ViewObject.DiffuseColor=[(.99,.99,.97) if f.CenterOfMass.z>top+.001 else red for f in sh.Faces]
+    keys.append(obj)
+parts.append((keys,"keycaps_16",True))
+
+log("Extracting two working samples from production geometry")
+def window(xmin,xmax,ymin,ymax):
+    return box((xmin+xmax)/2,(ymin+ymax)/2,-1,xmax-xmin,ymax-ymin,H+4)
+
+# Open the upper two key rows, while preserving both PCB end stops and
+# both real screw seats. The unmodified 4x4 board registers on all four edges.
+band=CLIP_X+3.7
+ylow,yhigh=KEY_BOTTOM-9.5,KEY_TOP+2.6
+split_y=(KEY_Y[1]+KEY_Y[2])/2
+frame_windows=[window(-band,band,ylow,split_y),window(-band,band,KEY_TOP-.75,yhigh)]
+for sign in (-1,1):
+    lo,hi=sorted([sign*(half+.25),sign*band])
+    frame_windows.append(window(lo,hi,ylow,yhigh))
+frame=feature("KeyTrial","Trial | two-row keypad and board cradle",
+              front_obj.Shape.common(joined(frame_windows)).removeSplitter(),FRONT_COLOR)
+grip_window=window(-W,W,-L,-6.4)
+grip_face=feature("GripFront","Trial | grip front",front_obj.Shape.common(grip_window).removeSplitter(),FRONT_COLOR)
+grip_rear=feature("GripRear","Trial | grip rear",rear_obj.Shape.common(grip_window).removeSplitter(),BACK_COLOR)
+samples=[(frame,"keypad_frame",True),(keys[8:],"keycaps_lower_8",True),
+         (grip_face,"grip_front",True),(grip_rear,"grip_rear",False)]
+
+log("Adding component envelopes")
+refs=[]
+def ref(name,label,sh,color):
+    obj=feature(name,label,sh,color)
+    refs.append(obj)
+    return obj
+green=(.14,.50,.27)
+pcb=ref("KeyPCB","Keypad PCB",box(0,(KEY_TOP+KEY_BOTTOM)/2,PCB_Z-PCB_T,PCB_W,PCB_L,PCB_T),green)
+buttons=ref("Tacts","16 tactile switches",Part.makeCompound([joined([box(x,y,PCB_Z,6,6,3.15),cyl(x,y,PCB_Z+3.10,1.65,SWITCH_H-3.10)]) for x,y,_ in KEYS]),(.20,.22,.23))
+header=ref("Header","8-pin keypad plug envelope",box(0,KEY_BOTTOM+2.5,PCB_Z,20.5,3.0,15),(.2,.23,.25))
+nano=ref("NanoPCB","Nano ESP32 PCB",box(NANO_X,NANO_Y,NANO_FOOT,43.18,17.78,1.6),green)
+usb=ref("USB","USB-C receptacle envelope",box(-28.2,NANO_Y,NANO_TOP,8.2,9.2,3.6),(.72,.72,.72))
+header_rows=[]
+for s in (-1,1):
+    y=NANO_Y+s*7.62
+    header_rows.extend([box(NANO_X,y,NANO_FOOT-8,38.10,1.00,5.50),
+                        box(NANO_X,y,NANO_FOOT-2.50,38.10,2.54,2.50),
+                        box(-9.4865,y,NANO_TOP,38.47,2.54,8.51)])
+nano_headers=ref("NanoPins","Nano header clearance above and below PCB",Part.makeCompound(header_rows),(.35,.35,.35))
+rf=ref("Radio","MX-FS-03V / FS1000A PCB",box(RF_X,RF_Y,RF_FOOT,20,20,1.6),green)
+rf_parts=ref("RadioParts","RF components and 3-pin plug envelope",Part.makeCompound([
+    cyl(RF_X,RF_Y,RF_TOP,5.2,6),box(RF_X,RF_Y-14.0,RF_TOP,8,13,3.0)]),(.64,.57,.37))
+antenna=ref("Antenna","Helical antenna keep-out",Part.makeCylinder(2.55,22,V(RF_X-8.1,RF_Y+10,RF_TOP+1.65),V(0,1,0)),(.77,.59,.23))
+battery=ref("Cell","PP3 alkaline battery envelope",box(0,CELL_Y-SNAP_EXTRA/2,CELL_BASE,CELL_W,CELL_L,CELL_T),(.56,.36,.21))
+snap=ref("Snap","Battery snap envelope",box(0,CELL_Y+CELL_L/2,CELL_BASE+2,24,SNAP_EXTRA,13),(.21,.23,.25))
+regulator=ref("Regulator","Optional 5 V converter",box(-23.5,-34,GRIP_ROOF-1.35-3.6,10.16,12.7,3.2),green)
+
+visible=doc.addObject("App::DocumentObjectGroup","PrintParts")
+visible.Label="Assembly | printed parts"
+for obj,_,_ in parts:
+    for p in (obj if isinstance(obj,list) else [obj]):
+        visible.addObject(p)
+reference=doc.addObject("App::DocumentObjectGroup","Hardware")
+reference.Label="Hardware envelopes | toggle to inspect"
+for obj in refs:
+    reference.addObject(obj)
+coupons=doc.addObject("App::DocumentObjectGroup","PrintTests")
+coupons.Label="First prints | functional trials"
+for sample in (frame,grip_face,grip_rear):
+    coupons.addObject(sample)
+if gui:
+    reference.ViewObject.hide()
+    coupons.ViewObject.hide()
+doc.recompute()
+
+log("Checking B-reps and mechanical clearances")
+printed=[p for obj,_,_ in parts for p in (obj if isinstance(obj,list) else [obj])]
+for obj in printed+[frame,grip_face,grip_rear]:
+    assert len(obj.Shape.Solids)==1 and obj.Shape.isValid(), "Invalid solid: "+obj.Label
+def clashes(a,b):
+    if not a.Shape.BoundBox.intersect(b.Shape.BoundBox):
+        return 0
+    return a.Shape.common(b.Shape).Volume
+assembly=printed+refs
+max_overlap=0.0
+pair_count=0
+for i,a in enumerate(assembly):
+    for b in assembly[i+1:]:
+        v=clashes(a,b)
+        max_overlap=max(max_overlap,v)
+        pair_count+=1
+        if v>.006:
+            raise ValueError("Collision: %s / %s = %.4f mm3"%(a.Label,b.Label,v))
+log("Static assembly: %d pairs, maximum overlap %.8f mm3"%(pair_count,max_overlap))
+skin_probe=cyl(24.4,-26.0,GRIP_ROOF,3.20,GRIP-GRIP_ROOF)
+for shell in (front_obj,grip_face):
+    assert skin_probe.cut(shell.Shape).Volume<.00001,"Incomplete grip skin: "+shell.Label
+def check_space(label,shape,obstacles):
+    for ob in obstacles:
+        if shape.BoundBox.intersect(ob.Shape.BoundBox) and shape.common(ob.Shape).Volume>.006:
+            raise ValueError(label+" interferes with "+ob.Label)
+
+# Straight extraction through the open rear hatch, including the snapped-on cap.
+check_space("Battery extraction",box(0,CELL_Y,-8,CELL_W,CELL_L+SNAP_EXTRA,CELL_BASE+CELL_T+8),
+            [p for p in printed+refs if p not in (door_obj,battery,snap)])
+check_space("USB cable nose",box(-35.9,NANO_Y,11.8,7.1,12.4,6.0),printed+refs)
+# The flat ribbon crosses the front of the cell and returns on both sides.
+ribbon=[box(0,CELL_Y,CELL_BASE+CELL_T, CELL_W+.66,8,.32)]
+for sign in (-1,1):
+    ribbon.extend([box(sign*(CELL_W/2+.18),CELL_Y,CELL_BASE-.33,.32,8,CELL_T+.65),
+                   box(sign*(CELL_W/2-1.9),CELL_Y,CELL_BASE-.33,4.4,8,.32)])
+check_space("Pull ribbon",joined(ribbon),printed+refs)
+wire_bundle=box(0,KEY_BOTTOM-1.25,PCB_Z+15.0,20.5,10.5,2.5)
+check_space("Keypad jumper bend",wire_bundle,printed)
+# Tilt the screw side out, slide the tabs clear, then lift the hatch off.
+pivot=V(HINGE_X,CELL_Y,HINGE_Z)
+for angle,shift,lift in ([(a,0,0) for a in range(0,13)]+
+                        [(12,i*.5,0) for i in range(1,11)]+
+                        [(12,5,-i) for i in range(1,7)]):
+    pose=door_obj.Shape.copy()
+    pose.rotate(pivot,V(0,1,0),angle)
+    pose.translate(V(shift,0,lift))
+    check_space("Hatch motion %.1f/%.1f/%.1f"%(angle,shift,lift),pose,
+                [rear_obj,front_obj,battery,snap,regulator])
+assert moved(door_obj.Shape,z=-1.2).common(rear_obj.Shape).Volume>10,"Tabs must retain hatch under a straight pull"
+assert abs(grip_face.Shape.BoundBox.ZMax-GRIP)<.001
+assert abs(front_obj.Shape.optimalBoundingBox(False,False).ZMax-H)<.001
+for k in keys:
+    check_space(k.Label+" inward stroke",moved(k.Shape,z=-.50),[front_obj,rear_obj]+[p for p in printed if p.Name.startswith("KeyBar")])
+fasteners=[(x,y,SEAM-2.2,False) for x,y in MAIN]+[(x,y,HATCH_HEAD_SEAT,False) for x,y in DOOR]
+fasteners += [(s*CLIP_X,CLIP_Y,KEY_SEAT-2.45,False) for s in (-1,1)]
+fasteners += [(x,y,(NANO_TOP if dy else RF_TOP)+.10+2.45,True) for x,y,dx,dy in nano_clips+rf_clips]
+for x,y,z,down in fasteners:
+    # Check head and minor-diameter core; the modeled threads engage on the flanks.
+    fastener=joined([cyl(0,0,-3,3.0,3),cyl(0,0,0,1.25,6)])
+    check_space("M3x6 at %.1f, %.1f"%(x,y),moved(fastener,x,y,z,down),printed+refs)
+
+def verify_nano_step(path):
+    """Check the official ABX00083 STEP, keeping its USB end at the left port."""
+    solids=Part.read(str(path)).Solids
+    pcb=max(solids,key=lambda solid:solid.Volume).BoundBox
+    assert abs(pcb.XLength-43.18)<.02 and abs(pcb.YLength-17.78)<.02
+    shift=V(NANO_X-pcb.Center.x,NANO_Y-pcb.Center.y,NANO_FOOT-pcb.ZMin)
+    for solid in solids:
+        solid.translate(shift)
+    box_all=Part.makeCompound(solids).BoundBox
+    region=Part.makeBox(box_all.XLength+1,box_all.YLength+1,box_all.ZLength+1,
+                        V(box_all.XMin-.5,box_all.YMin-.5,box_all.ZMin-.5))
+    fixtures=[(obj.Label,obj.Shape) for obj in printed]
+    fixtures += [("M3x6 "+str(i+1),moved(fastener,x,y,z,down))
+                 for i,(x,y,z,down) in enumerate(fasteners)]
+    fixtures += [(obj.Label,obj.Shape) for obj in refs if obj not in (nano,usb,nano_headers)]
+    worst=0.0
+    for name,fixture in fixtures:
+        if not fixture.BoundBox.intersect(region.BoundBox):
+            continue
+        local=fixture.common(region)
+        if not local.Solids:
+            continue
+        local_bounds=local.BoundBox
+        for solid in solids:
+            if local_bounds.intersect(solid.BoundBox):
+                volume=local.common(solid).Volume
+                worst=max(worst,volume)
+                if volume>.006:
+                    raise ValueError("Official Nano STEP / %s = %.6f mm3"%(name,volume))
+    # Isolate the long, tall header housings from the short USB and board parts.
+    headers=Part.makeCompound([s for s in solids if s.BoundBox.ZLength>10 and s.BoundBox.XLength>15])
+    assert headers.Solids
+    gaps=[doc.getObject('NanoClip'+str(i)).Shape.distToShape(headers)[0] for i in (1,2)]
+    log("Official Nano: %d solids, peak overlap %.8f mm3, clip/header distances %.4f / %.4f mm"%
+        (len(solids),worst,gaps[0],gaps[1]))
+    return worst,gaps
+
+if os.environ.get('NANO_STEP_PATH'):
+    verify_nano_step(os.environ['NANO_STEP_PATH'])
+if gui:
+    import FreeCADGui as Gui
+    Gui.activeDocument().activeView().viewAxonometric()
+    Gui.activeDocument().activeView().fitAll()
+doc.saveAs(str(ROOT/"Remote9V_Grip.FCStd"))
+
+def on_bed(shapes,flip):
+    seated=[]
+    for part in shapes:
+        piece=part.copy()
+        if flip:
+            piece.rotate(O,V(0,1,0),180)
+        piece.translate(V(0,0,-piece.optimalBoundingBox(False,False).ZMin))
+        seated.append(piece)
+    sh=Part.makeCompound(seated) if len(seated)>1 else seated[0]
+    # Trimmed fillets and circular faces can have a loose display bounding box.
+    b=sh.optimalBoundingBox(False,False)
+    sh.translate(V(-(b.XMin+b.XMax)/2,-(b.YMin+b.YMax)/2,-b.ZMin))
+    return sh
+
+log("Exporting STL in print orientation")
+for group,folder in ((parts,PRINT),(samples,SAMPLES)):
+    for obj,name,flip in group:
+        objects=obj if isinstance(obj,list) else [obj]
+        sh=on_bed([o.Shape for o in objects],flip)
+        mesh=MeshPart.meshFromShape(Shape=sh,LinearDeflection=.035,AngularDeflection=.18,Relative=False)
+        mesh.write(str(folder/(name+".stl")))
+        log("STL %s: %d triangles"%(name,mesh.CountFacets))
+log("Complete")

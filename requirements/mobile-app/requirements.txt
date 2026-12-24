@@ -1,0 +1,38 @@
+IoTSBC 모바일 앱 | Android 및 iOS
+환경 기록 2026-12-14 · 배포 안내 개정 2026-12-17 · 앱 ID·NDK·패치 갱신 2026-12-18
+
+실행·개발 환경
+- 개발 PC Node.js 22.20.0, npm 10.9.3 (2026-12-18 확인)
+- 프로젝트의 Node.js 최소 요구 버전 22.11.0 (package.json의 engines.node)
+- 앱 버전 1.0.0 (app.json), npm 패키지 버전 0.0.1 (package.json)
+- 잠금 파일 기준 Expo 54.0.36, React 19.1.0, React Native 0.81.5
+- 잠금 파일 기준 react-native-ble-plx 3.5.1, patch-package 8.0.1
+
+Android 개발 환경
+- 빌드 JDK Eclipse Temurin 21.0.6+7 (JAVA_HOME, Gradle 8.14.3에서 확인), Android SDK API 36, Build-Tools 36.0.0
+- Gradle은 JAVA_HOME의 JDK를 사용합니다. PATH의 java 버전(개발 PC는 Temurin 25)과 다를 수 있으므로 gradlew -version의 Daemon JVM으로 확인합니다.
+- NDK 27.1.12297006 (React Native 0.81.5 기본값, 프로젝트에서 따로 지정하지 않음)
+- 개발 PC에서 확인한 NDK 25.1.8937393 및 27.1.12297006
+
+iOS 개발 환경
+- Expo SDK 54 공식 빌드 환경 참조 버전 macOS Sequoia 15.6, Xcode 26.0, CocoaPods 1.16.2
+- 저장소의 iOS 빌드(GitHub Actions, .github/workflows/ios-build.yml)는 Xcode 26.3으로 고정
+
+설치·배포
+- 저장소 루트에서 cd IoTSBCApp을 실행한 다음 npm ci로 package-lock.json의 버전을 설치합니다. postinstall에서 patches/의 패치를 적용합니다.
+- Android SDK Manager에서 NDK 27.1.12297006이 설치되어 있는지 확인합니다.
+- 개발 빌드는 Android에서 npm run android, macOS의 iOS 환경에서 npm run ios를 실행합니다.
+
+인계와 설치본 확인
+- 앱 소스와 함께 app.json, package.json, package-lock.json, patches/, assets/, src/, App.tsx, index.ts, tsconfig.json을 보관합니다.
+- npm ci 후 patches/의 7개 패치 적용 로그를 확인합니다. npm start는 개발 서버 실행 명령입니다.
+- 앱 ID는 Android·iOS 모두 com.iotsbc.app입니다. 소스의 버전과 별도로 앱 담당자에게 납품 설치본의 파일명, 버전·빌드 번호, 대상 OS, 전달 경로를 받습니다.
+- 실기기에서 BLE 권한, 연결, 현재 위치, 3D 조작, 긴급 정지, 프리셋 저장·실행, 재접속 후 스케줄을 확인합니다. 기록 양식은 상위 README.md에 있습니다.
+
+확인 기록
+- 2026-12-18 개발 PC(Windows)에서 npm ci를 실행했습니다. expo-modules-core 패치를 설치 버전 기준(expo-modules-core+3.0.30.patch)으로 교체해 7개 패치가 모두 경고 없이 적용됐습니다.
+- npm ci 때 하위 패키지의 지원 종료 경고와 npm audit 경고가 표시되지만, Expo SDK 54 호환 버전으로 고정되어 있으므로 npm audit fix는 실행하지 않습니다.
+- Android 버전은 개발 PC와 프로젝트 설정에서 확인했습니다. iOS 버전은 Expo SDK 54 공식 빌드 환경 참조값입니다.
+- 빌드와 BLE 연결 결과는 실제 사용한 스마트폰 및 OS 버전과 함께 기록합니다.
+
+https://docs.expo.dev/build-reference/infrastructure/#macos-sequoia-156-xcode-260

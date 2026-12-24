@@ -1,0 +1,18 @@
+# 개인 자료 및 메모
+/참고자료/
+/개인자료/
+tests/
+/notes_thread_structure.md
+
+# Python 실행 캐시
+__pycache__/
+*.pyc
+*.pyo
+
+# 장치 실행 상태
+/state.json
+/state.json.tmp
+
+# 보정 실측 결과 및 저장 중 임시 파일
+/calibration.json
+/calibration.json.*.tmp

@@ -1,0 +1,19 @@
+# 인수인계 기록에서 재구성한 복원 예시. 실기기 백업과 실행 경로, 권한을 먼저 대조하세요.
+[Unit]
+Description=Capstone BLE Motor Control
+After=bluetooth.target network.target
+Wants=bluetooth.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/iot/Downloads
+Environment="IOTSBC_XBEE_AT_RESET=1"
+ExecStart=/usr/bin/python3 /home/iot/Downloads/main.py
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

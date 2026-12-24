@@ -1,0 +1,78 @@
+name: Build iOS IPA (Unsigned - for SideStore/AltStore)
+
+on:
+  workflow_dispatch:   # Actions 탭에서 수동으로 "Run workflow" 버튼 눌러서 실행
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: IoTSBCApp   # 앱이 이 폴더 안에 있으므로 모든 명령을 여기서 실행
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode version
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          # 마지막으로 검증된 빌드(2026-12-02 IPA)의 Xcode로 고정. 러너 이미지에서 이 버전이
+          # 빠지면 이 단계가 실패하니, 그때 러너에 있는 26.x 버전으로 바꾼다.
+          xcode-version: '26.3'
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22   # package.json engines(>= 22.11.0)와 맞춤
+          cache: npm
+          cache-dependency-path: IoTSBCApp/package-lock.json
+
+      - name: Install JS dependencies
+        run: npm ci --legacy-peer-deps
+        # yarn 프로젝트라면: run: yarn install --frozen-lockfile
+
+      # ── ios/ 폴더가 IoTSBCApp 안에 이미 있다면(bare 워크플로우) 이 스텝 삭제 ──
+      - name: Expo Prebuild
+        run: npx expo prebuild --platform ios --clean
+
+      - name: Install CocoaPods
+        run: |
+          cd ios
+          pod install --repo-update
+
+      - name: Show workspace/scheme (첫 실행 시 이름 확인용)
+        run: |
+          cd ios
+          xcodebuild -list
+
+      - name: Build unsigned archive
+        env:
+          SCHEME_NAME: IoTSBCApp
+        run: |
+          cd ios
+          WORKSPACE=$(ls -d *.xcworkspace)
+          xcodebuild archive \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME_NAME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/App.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO
+
+      - name: Package .ipa
+        run: |
+          cd ios/build
+          mkdir Payload
+          cp -r App.xcarchive/Products/Applications/*.app Payload/
+          zip -r app-unsigned.ipa Payload
+
+      - name: Upload IPA as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-unsigned-ipa
+          path: IoTSBCApp/ios/build/app-unsigned.ipa
+          retention-days: 14
